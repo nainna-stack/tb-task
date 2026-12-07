@@ -44,6 +44,10 @@ export function TodoInput({
     try {
       await onAdd(cleanTitle);
       setTitle("");
+    } catch {
+      // Saving failed: keep the text so the user can retry instead of
+      // surfacing an unhandled promise rejection. There is no error UI
+      // in this input yet; the sync status in Settings reports sync errors.
     } finally {
       setSaving(false);
     }
@@ -56,6 +60,7 @@ export function TodoInput({
         onChangeText={setTitle}
         onSubmitEditing={submit}
         editable={!disabled && !isSaving}
+        accessibilityLabel="Add a task"
         placeholder="Add a task"
         placeholderTextColor={theme.textSecondary}
         returnKeyType="done"

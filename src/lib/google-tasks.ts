@@ -283,7 +283,9 @@ async function listGoogleTasks(google: GoogleConnection, taskListId: string) {
 
   return {
     google: listed.google,
-    tasks: listed.items.filter((task) => task.id && !task.deleted),
+    // Never pull hidden tasks back: those are completed tasks the user
+    // cleared in Google Tasks, and they must not reappear as normal todos.
+    tasks: listed.items.filter((task) => task.id && !task.deleted && !task.hidden),
   };
 }
 
@@ -579,7 +581,14 @@ export async function syncTodosWithGoogle(data: TodoData) {
     const remoteTodo = todoFromGoogleTask(remoteTask);
 
     if (remoteTodo) {
-      nextTodos.push(remoteTodo);
+      // Imported tasks have no local order; appending them after the
+      // highest local order keeps them at the end instead of interleaving
+      // arbitrarily via the -Date.parse(createdAt) sort fallback.
+      const maxOrder = Math.max(
+        -1,
+        ...nextTodos.map((todo) => todo.order ?? -Date.parse(todo.createdAt)),
+      );
+      nextTodos.push({ ...remoteTodo, order: maxOrder + 1 });
     }
   }
 

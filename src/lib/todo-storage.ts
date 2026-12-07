@@ -110,6 +110,8 @@ function normalizeTodo(value: unknown): TodoItem | null {
     order: readNumber(todo.order),
     googleTaskId: readString(todo.googleTaskId),
     deletedAt: readString(todo.deletedAt),
+    notes: readString(todo.notes),
+    due: readString(todo.due),
   };
 }
 
