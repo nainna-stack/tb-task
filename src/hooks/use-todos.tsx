@@ -46,6 +46,10 @@ function stripGoogleIds(todos: TodoItem[]) {
   return todos.map(({ googleTaskId, deletedAt, ...todo }) => todo);
 }
 
+function getPendingGoogleDeletions(todos: TodoItem[]) {
+  return todos.filter((todo) => todo.deletedAt && todo.googleTaskId);
+}
+
 function getInitialOrder(todos: TodoItem[]) {
   if (todos.length === 0) {
     return 0;
@@ -128,9 +132,12 @@ export function TodoProvider({ children }: PropsWithChildren) {
     return saved.then(() => normalized);
   }, []);
 
-  const runGoogleSync = useCallback(async () => {
+  // Returns true when the sync completed, false when it failed or another
+  // sync was already in flight (callers that need a definite outcome must
+  // re-check local state instead of assuming the sync ran).
+  const runGoogleSync = useCallback(async (): Promise<boolean> => {
     if (syncInFlight.current) {
-      return;
+      return false;
     }
 
     syncInFlight.current = true;
@@ -154,11 +161,13 @@ export function TodoProvider({ children }: PropsWithChildren) {
       }
 
       setSyncStatus({ kind: 'success', message: 'Synced with Google Tasks' });
+      return true;
     } catch (error) {
       setSyncStatus({
         kind: 'error',
         message: error instanceof Error ? error.message : 'Google sync failed.',
       });
+      return false;
     } finally {
       syncInFlight.current = false;
     }
@@ -252,12 +261,35 @@ export function TodoProvider({ children }: PropsWithChildren) {
   }, [commit]);
 
   const disconnectGoogle = useCallback(async () => {
+    // A locally deleted task is only a tombstone (deletedAt + googleTaskId)
+    // until a sync deletes the remote copy. Disconnecting used to drop those
+    // tombstones via getVisibleTodos, so the remote task survived and was
+    // re-imported on the next connect. Run a final sync first, and if it
+    // fails (e.g. offline) abort the disconnect instead of dropping the
+    // tombstones: the account stays connected, the deletions stay pending,
+    // and the user can retry once back online.
+    if (dataRef.current.google && getPendingGoogleDeletions(dataRef.current.todos).length > 0) {
+      setSyncStatus({ kind: 'syncing', message: 'Syncing deleted tasks before disconnecting' });
+
+      const synced = await runGoogleSync();
+      const remainingDeletions = getPendingGoogleDeletions(dataRef.current.todos);
+
+      if (!synced || remainingDeletions.length > 0) {
+        setSyncStatus({
+          kind: 'error',
+          message:
+            'Deleted tasks could not be synced, so disconnect was cancelled. Still connected — try disconnecting again once you are back online.',
+        });
+        return;
+      }
+    }
+
     await commit({
       todos: stripGoogleIds(getVisibleTodos(dataRef.current.todos)),
       google: null,
     } satisfies TodoData);
     setSyncStatus({ kind: 'idle' });
-  }, [commit]);
+  }, [commit, runGoogleSync]);
 
   const syncGoogle = useCallback(async () => {
     await runGoogleSync();
