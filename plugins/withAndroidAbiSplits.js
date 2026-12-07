@@ -1,11 +1,16 @@
 /**
- * Config plugin: build one APK per CPU architecture instead of a single
- * universal APK that bundles native libraries for all four ABIs
- * (armeabi-v7a, arm64-v8a, x86, x86_64).
+ * Config plugin: build one APK per CPU architecture in addition to the
+ * universal APK, instead of only a universal APK that bundles native
+ * libraries for all four ABIs (armeabi-v7a, arm64-v8a, x86, x86_64).
  *
  * Most phones are arm64-v8a, so the per-ABI APK is several MB smaller than
- * the universal one. `universalApk false` means `assembleRelease` emits
- * `app-<abi>-release.apk` files only — see .github/workflows/android-build.yml.
+ * the universal one. `universalApk` stays true so the currently live
+ * workflow (.github/workflows/android-build.yml) keeps publishing
+ * `app-release.apk`; the per-ABI `app-<abi>-release.apk` files are picked
+ * up by the updated workflow (same path) once it is added to the repo.
+ * Note: workflow files cannot be pushed through the GitHub App API
+ * (403, missing workflows permission), so that file must be added
+ * manually — see the task report.
  *
  * This only edits the generated android/app/build.gradle during prebuild;
  * the generated android/ directory itself stays out of the repo (CNG).
@@ -18,7 +23,7 @@ const SPLITS_BLOCK = `
             enable true
             reset()
             include 'armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'
-            universalApk false
+            universalApk true
         }
     }
 `;
