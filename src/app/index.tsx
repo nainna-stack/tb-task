@@ -1,6 +1,11 @@
 import { useCallback, useMemo, useState } from 'react';
 import { Link } from 'expo-router';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
+import Animated, {
+  useAnimatedRef,
+  useAnimatedScrollHandler,
+  useSharedValue,
+} from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { DraggableTodoList } from '@/components/draggable-todo-list';
@@ -34,6 +39,21 @@ export default function TasksScreen() {
   const filteredTodos = useMemo(() => filterTodos(todos, filter), [todos, filter]);
   const emptyMessage = EMPTY_FILTER_MESSAGES[filter];
 
+  // Scroll state for drag auto-scroll (see DraggableTodoList): the list
+  // is an Animated.ScrollView so the dragged row's worklets can read the
+  // scroll offset and scroll it with Reanimated's scrollTo(). All four
+  // values are stable, so passing them as props keeps the draggable
+  // rows' memo() intact.
+  const scrollRef = useAnimatedRef<Animated.ScrollView>();
+  const scrollY = useSharedValue(0);
+  const viewportHeight = useSharedValue(0);
+  const contentHeight = useSharedValue(0);
+  const scrollHandler = useAnimatedScrollHandler({
+    onScroll: (event) => {
+      scrollY.value = event.contentOffset.y;
+    },
+  });
+
   // Reordering a filtered list only reorders the visible tasks: hidden
   // tasks keep their slots in the full list, so switching back to All
   // does not scramble the order.
@@ -54,9 +74,18 @@ export default function TasksScreen() {
   return (
     <>
         <ThemedView style={styles.screen}>
-          <ScrollView
+          <Animated.ScrollView
+            ref={scrollRef}
             style={styles.screen}
             keyboardShouldPersistTaps="handled"
+            scrollEventThrottle={16}
+            onScroll={scrollHandler}
+            onLayout={(event) => {
+              viewportHeight.value = event.nativeEvent.layout.height;
+            }}
+            onContentSizeChange={(_width, height) => {
+              contentHeight.value = height;
+            }}
             contentContainerStyle={[
               styles.listContent,
               {
@@ -127,9 +156,13 @@ export default function TasksScreen() {
                 onToggle={toggleTodo}
                 onDelete={deleteTodo}
                 onReorder={handleReorder}
+                scrollRef={scrollRef}
+                scrollY={scrollY}
+                viewportHeight={viewportHeight}
+                contentHeight={contentHeight}
               />
             )}
-          </ScrollView>
+          </Animated.ScrollView>
         </ThemedView>
     </>
   );
