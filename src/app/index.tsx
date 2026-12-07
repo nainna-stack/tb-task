@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
 import { Link } from 'expo-router';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { DraggableTodoList } from '@/components/draggable-todo-list';
@@ -10,6 +10,7 @@ import { ThemedView } from '@/components/themed-view';
 import { TodoFilterBar } from '@/components/todo-filter-bar';
 import { TodoInput } from '@/components/todo-input';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
+import { useTheme } from '@/hooks/use-theme';
 import { useTodos } from '@/hooks/use-todos';
 import { filterTodos, type TodoFilter } from '@/lib/todo-types';
 
@@ -26,20 +27,26 @@ const EMPTY_FILTER_MESSAGES: Record<TodoFilter, { title: string; text: string }>
 };
 
 export default function TasksScreen() {
+  const theme = useTheme();
   const {
     todos,
     activeCount,
     completedCount,
     isReady,
+    google,
+    syncStatus,
     addTodo,
     toggleTodo,
     updateTodo,
     deleteTodo,
     clearCompleted,
     reorderTodos,
+    syncGoogle,
+    reloadTodos,
   } = useTodos();
   const [filter, setFilter] = useState<TodoFilter>('all');
   const insets = useSafeAreaInsets();
+  const [refreshing, setRefreshing] = useState(false);
 
   const filteredTodos = useMemo(() => filterTodos(todos, filter), [todos, filter]);
   const emptyMessage = EMPTY_FILTER_MESSAGES[filter];
@@ -61,12 +68,42 @@ export default function TasksScreen() {
     [filter, todos, reorderTodos],
   );
 
+  // Pull-to-refresh (and the error banner's retry) re-fetch from the source
+  // of truth: Google Tasks when connected, local storage otherwise.
+  const refresh = useCallback(async () => {
+    if (google) {
+      await syncGoogle();
+    } else {
+      await reloadTodos();
+    }
+  }, [google, reloadTodos, syncGoogle]);
+
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await refresh();
+    } finally {
+      setRefreshing(false);
+    }
+  }, [refresh]);
+
+  const showSyncing = isReady && syncStatus.kind === 'syncing';
+  const showSyncError = isReady && syncStatus.kind === 'error';
+
   return (
     <>
         <ThemedView style={styles.screen}>
           <ScrollView
             style={styles.screen}
             keyboardShouldPersistTaps="handled"
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={onRefresh}
+                tintColor={theme.textSecondary}
+                colors={[theme.textSecondary]}
+              />
+            }
             contentContainerStyle={[
               styles.listContent,
               {
@@ -118,7 +155,41 @@ export default function TasksScreen() {
               )}
             </View>
 
-            {filteredTodos.length === 0 ? (
+            {showSyncing && (
+              <View style={styles.syncRow}>
+                <ActivityIndicator size="small" color={theme.textSecondary} />
+                <ThemedText type="small" themeColor="textSecondary">
+                  {syncStatus.message ?? 'Syncing…'}
+                </ThemedText>
+              </View>
+            )}
+
+            {showSyncError && (
+              <View style={[styles.errorBanner, { backgroundColor: theme.dangerSoft }]}>
+                <ThemedText type="small" style={[styles.errorText, { color: theme.danger }]}>
+                  {syncStatus.message ?? 'Sync failed.'}
+                </ThemedText>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Retry sync"
+                  hitSlop={12}
+                  onPress={onRefresh}
+                  style={({ pressed }) => [styles.retryButton, pressed && styles.pressed]}>
+                  <ThemedText type="smallBold" style={{ color: theme.danger }}>
+                    Retry
+                  </ThemedText>
+                </Pressable>
+              </View>
+            )}
+
+            {!isReady ? (
+              <View style={styles.loadingState}>
+                <ActivityIndicator size="large" color={theme.textSecondary} />
+                <ThemedText type="small" themeColor="textSecondary">
+                  Loading tasks…
+                </ThemedText>
+              </View>
+            ) : filteredTodos.length === 0 ? (
               <View style={styles.emptyState}>
                 <View style={styles.emptyIcon}>
                   <SymbolIcon
@@ -154,6 +225,9 @@ const styles = StyleSheet.create({
     width: '100%',
     maxWidth: MaxContentWidth,
     alignSelf: 'center',
+    // Lets the content fill the screen so pull-to-refresh works even with
+    // few or no tasks (otherwise there is nothing to pull against).
+    flexGrow: 1,
   },
   header: {
     gap: Spacing.three,
@@ -189,6 +263,33 @@ const styles = StyleSheet.create({
   },
   pressed: {
     opacity: 0.6,
+  },
+  syncRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.two,
+    paddingBottom: Spacing.three,
+  },
+  errorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.two,
+    borderRadius: 12,
+    paddingHorizontal: Spacing.three,
+    paddingVertical: Spacing.two,
+    marginBottom: Spacing.three,
+  },
+  errorText: {
+    flex: 1,
+  },
+  retryButton: {
+    paddingVertical: Spacing.one,
+    paddingHorizontal: Spacing.one,
+  },
+  loadingState: {
+    paddingVertical: Spacing.seven,
+    alignItems: 'center',
+    gap: Spacing.two,
   },
   emptyState: {
     paddingVertical: Spacing.six,
