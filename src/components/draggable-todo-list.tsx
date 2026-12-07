@@ -9,9 +9,12 @@ import {
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
     runOnJS,
+    scrollTo,
     useAnimatedStyle,
+    useFrameCallback,
     useSharedValue,
     withSpring,
+    type AnimatedRef,
     type SharedValue,
 } from "react-native-reanimated";
 
@@ -23,10 +26,37 @@ import type { TodoItem, TodoUpdate } from "@/lib/todo-types";
 const GAP = Spacing.two;
 const FALLBACK_ITEM_HEIGHT = 68;
 const LONG_PRESS_MS = 180;
-const LIFT_SCALE = 0.0;
+// Subtle lift while dragging: the row grows by 4% (scale 1.04 at full lift).
+// The lift shared value already springs 0 -> 1 on drag start, so this is
+// the only value that was keeping the animation dead (it used to be 0.0).
+const LIFT_SCALE = 0.04;
+
+// Auto-scroll while dragging: when the dragged row's centre comes within
+// this distance (px) of the top/bottom edge of the visible viewport, the
+// list scrolls toward that edge. Speed ramps from 0 at the inner edge of
+// the zone to AUTO_SCROLL_MAX_SPEED right at the viewport edge, so the
+// row can be carried across the fold and dropped anywhere in a long list.
+const AUTO_SCROLL_EDGE = 72;
+const AUTO_SCROLL_MAX_SPEED = 640; // px per second, at the viewport edge
 
 const LAYOUT_SPRING = { duration: 150, dampingRatio: 0.9 };
 const LIFT_SPRING = { duration: 100, dampingRatio: 1 };
+
+/**
+ * Everything the draggable list needs to auto-scroll its parent
+ * ScrollView while a drag is in progress. All values are Reanimated
+ * shared values / an animated ref, so the drag worklets can read and
+ * scroll without crossing to the JS thread every frame. The props are
+ * optional: without them the list behaves exactly as before (no
+ * auto-scroll), which keeps the component usable outside the main
+ * screen.
+ */
+type DragScrollState = {
+  scrollRef: AnimatedRef<Animated.ScrollView>;
+  scrollY: SharedValue<number>;
+  viewportHeight: SharedValue<number>;
+  contentHeight: SharedValue<number>;
+};
 
 type DraggableTodoListProps = {
   todos: TodoItem[];
@@ -34,6 +64,10 @@ type DraggableTodoListProps = {
   onDelete(id: string): Promise<void>;
   onUpdate(id: string, patch: TodoUpdate): Promise<void>;
   onReorder(orderedIds: string[]): Promise<void>;
+  scrollRef?: DragScrollState["scrollRef"];
+  scrollY?: DragScrollState["scrollY"];
+  viewportHeight?: DragScrollState["viewportHeight"];
+  contentHeight?: DragScrollState["contentHeight"];
 };
 
 type ItemProps = {
@@ -41,6 +75,9 @@ type ItemProps = {
   index: number;
   targetY: number;
   bounds: SharedValue<number[]>;
+  /** Content-space Y of the top of the list inside the ScrollView. */
+  listTop: SharedValue<number>;
+  scrollState?: DragScrollState;
   reduceMotion: boolean;
   onMeasure(id: string, height: number): void;
   onToggle(id: string): Promise<void>;
@@ -64,6 +101,8 @@ function DraggableTodoItemBase({
   index,
   targetY,
   bounds,
+  listTop,
+  scrollState,
   reduceMotion,
   onMeasure,
   onToggle,
@@ -79,6 +118,15 @@ function DraggableTodoItemBase({
   const height = useSharedValue(FALLBACK_ITEM_HEIGHT);
   const active = useSharedValue(false);
   const lift = useSharedValue(0);
+  // Content-space px the list has auto-scrolled since this drag started.
+  // The row's content Y must grow by exactly that amount or the row
+  // would drift away from the finger as the content scrolls under it.
+  const scrollComp = useSharedValue(0);
+  const lastTranslationY = useSharedValue(0);
+  // Last scroll offset we asked scrollTo() for. Tracked separately from
+  // scrollState.scrollY (which only updates when the native scroll event
+  // arrives) so the compensation never double-counts a lagging event.
+  const requestedScrollY = useSharedValue(0);
   const [isDragging, setDragging] = useState(false);
 
   useEffect(() => {
@@ -88,36 +136,101 @@ function DraggableTodoItemBase({
     y.set(reduceMotion ? targetY : withSpring(targetY, LAYOUT_SPRING));
   }, [targetY, index, reduceMotion, target, active, curIndex, y]);
 
+  // Shared by the gesture handler and the auto-scroll frame callback:
+  // move the row to a content-space Y and reorder when its centre
+  // crosses another row's bounds.
+  const applyDragY = (nextY: number) => {
+    "worklet";
+    y.set(nextY);
+
+    const b = bounds.get();
+    if (b.length < 2) return;
+    const center = nextY + height.get() / 2;
+    let next = b.length - 2;
+    for (let i = 0; i < b.length - 1; i += 1) {
+      if (center < b[i + 1]) {
+        next = i;
+        break;
+      }
+    }
+
+    if (next !== curIndex.get()) {
+      curIndex.set(next);
+      runOnJS(onMove)(todo.id, next);
+    }
+  };
+
+  // Runs every frame while a drag is active (started/stopped from the
+  // gesture callbacks below). Scrolling only happens here — not in
+  // onUpdate — so the list keeps scrolling even while the finger is held
+  // still near an edge, and the speed stays frame-rate independent.
+  const frameCallback = useFrameCallback(
+    (frameInfo) => {
+      if (!active.get() || !scrollState) return;
+      const viewportHeight = scrollState.viewportHeight.get();
+      const contentHeight = scrollState.contentHeight.get();
+      if (viewportHeight <= 0 || contentHeight <= viewportHeight) return;
+      const maxScroll = contentHeight - viewportHeight;
+
+      const centerY = y.get() + height.get() / 2;
+      const viewportY = listTop.get() + centerY - scrollState.scrollY.get();
+      let velocity = 0; // px per second; positive scrolls down
+      if (viewportY < AUTO_SCROLL_EDGE) {
+        velocity =
+          -AUTO_SCROLL_MAX_SPEED *
+          (1 - Math.max(viewportY, 0) / AUTO_SCROLL_EDGE);
+      } else if (viewportY > viewportHeight - AUTO_SCROLL_EDGE) {
+        velocity =
+          AUTO_SCROLL_MAX_SPEED *
+          (1 -
+            (viewportHeight - Math.min(viewportY, viewportHeight)) /
+              AUTO_SCROLL_EDGE);
+      }
+      if (velocity === 0) return;
+
+      const dt = Math.min(
+        (frameInfo.timeSincePreviousFrame ?? 16.7) / 1000,
+        0.05,
+      );
+      const nextScroll = Math.min(
+        Math.max(requestedScrollY.get() + velocity * dt, 0),
+        maxScroll,
+      );
+      const delta = nextScroll - requestedScrollY.get();
+      if (delta === 0) return;
+
+      requestedScrollY.set(nextScroll);
+      scrollComp.set(scrollComp.get() + delta);
+      scrollTo(scrollState.scrollRef, 0, nextScroll, false);
+      applyDragY(startY.get() + lastTranslationY.get() + scrollComp.get());
+    },
+    false,
+  );
+
   const pan = Gesture.Pan()
     .activateAfterLongPress(LONG_PRESS_MS)
     .onStart(() => {
       active.set(true);
       startY.set(y.get());
+      scrollComp.set(0);
+      lastTranslationY.set(0);
+      if (scrollState) {
+        requestedScrollY.set(scrollState.scrollY.get());
+        // setActive is plain JS (it schedules onto the UI thread
+        // itself), so it has to cross via runOnJS from this worklet.
+        runOnJS(frameCallback.setActive)(true);
+      }
       lift.set(reduceMotion ? 0 : withSpring(1, LIFT_SPRING));
       runOnJS(setDragging)(true);
     })
     .onUpdate((e) => {
-      y.set(startY.get() + e.translationY);
-
-      const b = bounds.get();
-      if (b.length < 2) return;
-      const center = y.get() + height.get() / 2;
-      let next = b.length - 2;
-      for (let i = 0; i < b.length - 1; i += 1) {
-        if (center < b[i + 1]) {
-          next = i;
-          break;
-        }
-      }
-
-      if (next !== curIndex.get()) {
-        curIndex.set(next);
-        runOnJS(onMove)(todo.id, next);
-      }
+      lastTranslationY.set(e.translationY);
+      applyDragY(startY.get() + e.translationY + scrollComp.get());
     })
     .onFinalize(() => {
       if (!active.get()) return;
       active.set(false);
+      if (scrollState) runOnJS(frameCallback.setActive)(false);
       lift.set(reduceMotion ? 0 : withSpring(0, LIFT_SPRING));
       runOnJS(onDragEnd)();
       y.set(
@@ -175,10 +288,27 @@ export function DraggableTodoList({
   onDelete,
   onUpdate,
   onReorder,
+  scrollRef,
+  scrollY,
+  viewportHeight,
+  contentHeight,
 }: DraggableTodoListProps) {
   const reduceMotion = useReducedMotion();
   const [heights, setHeights] = useState<Record<string, number>>({});
   const [override, setOverride] = useState<Override | null>(null);
+  // Content-space Y of this list's top edge inside the ScrollView, so a
+  // dragged row can tell where it sits in the visible viewport.
+  const listTop = useSharedValue(0);
+  // Group the scroll props once: a fresh object every render would
+  // break the draggable rows' memo(). All four must be present for
+  // auto-scroll; otherwise the list drags exactly as before.
+  const scrollState = useMemo<DragScrollState | undefined>(
+    () =>
+      scrollRef && scrollY && viewportHeight && contentHeight
+        ? { scrollRef, scrollY, viewportHeight, contentHeight }
+        : undefined,
+    [scrollRef, scrollY, viewportHeight, contentHeight],
+  );
 
   const todoIds = useMemo(() => todos.map((t) => t.id), [todos]);
   const baseKey = useMemo(() => todoIds.join("|"), [todoIds]);
@@ -244,7 +374,12 @@ export function DraggableTodoList({
   }, []);
 
   return (
-    <View style={[styles.list, { height: total }]}>
+    <View
+      style={[styles.list, { height: total }]}
+      onLayout={(event: LayoutChangeEvent) => {
+        listTop.set(event.nativeEvent.layout.y);
+      }}
+    >
       {order.map((id, index) => {
         const todo = byId.get(id);
         if (!todo) return null;
@@ -255,6 +390,8 @@ export function DraggableTodoList({
             index={index}
             targetY={tops[id]}
             bounds={bounds}
+            listTop={listTop}
+            scrollState={scrollState}
             reduceMotion={reduceMotion}
             onMeasure={handleMeasure}
             onToggle={onToggle}
