@@ -1,3 +1,5 @@
+export type TodoFilter = 'all' | 'active' | 'completed';
+
 export type TodoItem = {
   id: string;
   title: string;
@@ -32,6 +34,12 @@ export const EMPTY_TODO_DATA: TodoData = {
 
 export function getVisibleTodos(todos: TodoItem[]) {
   return todos.filter((todo) => !todo.deletedAt);
+}
+
+export function filterTodos(todos: TodoItem[], filter: TodoFilter) {
+  if (filter === 'active') return todos.filter((todo) => !todo.completed);
+  if (filter === 'completed') return todos.filter((todo) => todo.completed);
+  return todos;
 }
 
 function todoOrder(todo: TodoItem) {
