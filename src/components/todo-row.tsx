@@ -1,5 +1,13 @@
 import { memo, useEffect, useState } from 'react';
-import { Platform, Pressable, StyleSheet, type LayoutChangeEvent, type ViewStyle } from 'react-native';
+import {
+  Platform,
+  Pressable,
+  StyleSheet,
+  TextInput,
+  View,
+  type LayoutChangeEvent,
+  type ViewStyle,
+} from 'react-native';
 import Animated, {
   FadeIn,
   FadeOut,
@@ -15,7 +23,14 @@ import { ThemedText } from '@/components/themed-text';
 import { Fonts, Spacing } from '@/constants/theme';
 import { useReducedMotion } from '@/hooks/use-reduced-motion';
 import { useTheme } from '@/hooks/use-theme';
-import type { TodoItem } from '@/lib/todo-types';
+import {
+  dueDateValue,
+  formatDueDate,
+  isDueDateOverdue,
+  parseDueDateInput,
+  type TodoItem,
+  type TodoUpdate,
+} from '@/lib/todo-types';
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 const AnimatedPath = Animated.createAnimatedComponent(Path);
@@ -28,13 +43,20 @@ type TodoRowProps = {
   isDragging?: boolean;
   onToggle(id: string): Promise<void>;
   onDelete(id: string): Promise<void>;
+  onUpdate(id: string, patch: TodoUpdate): Promise<void>;
 };
-function TodoRowBase({ todo, isDragging = false, onToggle, onDelete }: TodoRowProps) {
+function TodoRowBase({ todo, isDragging = false, onToggle, onDelete, onUpdate }: TodoRowProps) {
   const theme = useTheme();
   const reduceMotion = useReducedMotion();
   const checked = useSharedValue(todo.completed ? 1 : 0);
   const pressed = useSharedValue(0);
   const [titleWidth, setTitleWidth] = useState(0);
+  const [isEditing, setEditing] = useState(false);
+  const [draftTitle, setDraftTitle] = useState(todo.title);
+  const [draftNotes, setDraftNotes] = useState(todo.notes ?? '');
+  const [draftDue, setDraftDue] = useState(dueDateValue(todo.due));
+  const [dueError, setDueError] = useState<string | null>(null);
+  const [isSaving, setSaving] = useState(false);
   const grabCursor =
     Platform.OS === 'web' ? ({ cursor: isDragging ? 'grabbing' : 'grab' } as unknown as ViewStyle) : null;
 
@@ -63,6 +85,50 @@ function TodoRowBase({ todo, isDragging = false, onToggle, onDelete }: TodoRowPr
   }));
   const scribbleWidth = Math.min(Math.max(titleWidth + 8, 40), 260);
 
+  function startEditing() {
+    setDraftTitle(todo.title);
+    setDraftNotes(todo.notes ?? '');
+    setDraftDue(dueDateValue(todo.due));
+    setDueError(null);
+    setEditing(true);
+  }
+
+  function cancelEditing() {
+    setEditing(false);
+    setDueError(null);
+  }
+
+  async function saveEditing() {
+    const parsedDue = parseDueDateInput(draftDue);
+
+    if (!parsedDue.valid) {
+      setDueError('Use a date like 2026-12-31, or leave it blank.');
+      return;
+    }
+
+    if (!draftTitle.trim() || isSaving) {
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await onUpdate(todo.id, {
+        title: draftTitle,
+        notes: draftNotes,
+        due: parsedDue.due,
+      });
+      setEditing(false);
+      setDueError(null);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const formattedDue = formatDueDate(todo.due);
+  const overdue = !todo.completed && isDueDateOverdue(todo.due);
+  const dueLabel = formattedDue ? `${overdue ? 'Overdue · ' : 'Due '}${formattedDue}` : null;
+  const canSave = draftTitle.trim().length > 0 && !isSaving;
+
   return (
     <Animated.View
       entering={reduceMotion ? undefined : FadeIn.duration(90)}
@@ -77,63 +143,159 @@ function TodoRowBase({ todo, isDragging = false, onToggle, onDelete }: TodoRowPr
             elevation: isDragging ? 4 : 0,
           },
           isDragging && styles.draggingRow,
+          isEditing && styles.editingRow,
           rowMotionStyle,
         ]}>
-        <AnimatedPressable
-          accessibilityRole="checkbox"
-          accessibilityState={{ checked: todo.completed }}
-          onPress={() => onToggle(todo.id)}
-          onPressIn={() => {
-            pressed.value = withSpring(1, { duration: reduceMotion ? 0 : 120, dampingRatio: 1 });
-          }}
-          onPressOut={() => {
-            pressed.value = withSpring(0, { duration: reduceMotion ? 0 : 140, dampingRatio: 1 });
-          }}
-          style={[styles.toggleArea, grabCursor]}>
-          <Animated.View
-            style={[
-              styles.checkbox,
-              {
-                borderColor: todo.completed ? theme.accent : theme.textSecondary,
-                backgroundColor: todo.completed ? theme.accent : 'transparent',
-              },
-              checkMotionStyle,
-            ]}>
-            {todo.completed && <ThemedText style={[styles.checkmark, { color: theme.background }]}>✓</ThemedText>}
-          </Animated.View>
+        <View style={[styles.toggleArea, isEditing && styles.editingToggleArea]}>
+          <AnimatedPressable
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: todo.completed }}
+            disabled={isEditing}
+            onPress={() => onToggle(todo.id)}
+            onPressIn={() => {
+              pressed.value = withSpring(1, { duration: reduceMotion ? 0 : 120, dampingRatio: 1 });
+            }}
+            onPressOut={() => {
+              pressed.value = withSpring(0, { duration: reduceMotion ? 0 : 140, dampingRatio: 1 });
+            }}
+            style={[styles.checkboxPressable, grabCursor]}>
+            <Animated.View
+              style={[
+                styles.checkbox,
+                {
+                  borderColor: todo.completed ? theme.accent : theme.textSecondary,
+                  backgroundColor: todo.completed ? theme.accent : 'transparent',
+                },
+                checkMotionStyle,
+              ]}>
+              {todo.completed && <ThemedText style={[styles.checkmark, { color: theme.background }]}>✓</ThemedText>}
+            </Animated.View>
+          </AnimatedPressable>
 
-          <Animated.View style={[styles.titleContainer, textMotionStyle]}>
-            <ThemedText
-              numberOfLines={1}
-              onLayout={(event: LayoutChangeEvent) => {
-                setTitleWidth(event.nativeEvent.layout.width);
-              }}
-              style={styles.title}
-              themeColor={todo.completed ? 'textSecondary' : 'text'}>
-              {todo.title}
-            </ThemedText>
-            {titleWidth > 0 && (
-              <Animated.View
-                pointerEvents="none"
-                style={[styles.scribble, { width: scribbleWidth }, scribbleStyle]}>
-                <Svg width="100%" height="24" viewBox="0 0 340 32" preserveAspectRatio="none">
-                  <AnimatedPath
-                    animatedProps={scribbleProps}
-                    d={SCRIBBLE_PATH}
-                    vectorEffect="non-scaling-stroke"
-                    stroke={theme.text}
-                    strokeWidth={2}
-                    strokeLinecap="round"
-                    strokeMiterlimit={10}
-                    strokeDasharray={SCRIBBLE_LENGTH}
-                    transform="translate(0 7) scale(1 0.58)"
-                    fill="none"
-                  />
-                </Svg>
-              </Animated.View>
-            )}
-          </Animated.View>
-        </AnimatedPressable>
+          {isEditing ? (
+            <View style={styles.editor}>
+              <TextInput
+                accessibilityLabel="Task title"
+                autoFocus
+                value={draftTitle}
+                onChangeText={setDraftTitle}
+                onSubmitEditing={saveEditing}
+                placeholder="Task title"
+                placeholderTextColor={theme.textSecondary}
+                returnKeyType="done"
+                multiline
+                style={[styles.titleInput, { color: theme.text, borderColor: theme.border }]}
+              />
+              <TextInput
+                accessibilityLabel="Task notes"
+                value={draftNotes}
+                onChangeText={setDraftNotes}
+                placeholder="Add notes"
+                placeholderTextColor={theme.textSecondary}
+                multiline
+                style={[styles.notesInput, { color: theme.text, borderColor: theme.border }]}
+              />
+              <TextInput
+                accessibilityLabel="Due date"
+                value={draftDue}
+                onChangeText={(value) => {
+                  setDraftDue(value);
+                  setDueError(null);
+                }}
+                placeholder="Due date (YYYY-MM-DD)"
+                placeholderTextColor={theme.textSecondary}
+                autoCapitalize="none"
+                autoCorrect={false}
+                style={[styles.dueInput, { color: theme.text, borderColor: theme.border }]}
+              />
+              {dueError && (
+                <ThemedText type="small" style={[styles.dueError, { color: theme.danger }]}>
+                  {dueError}
+                </ThemedText>
+              )}
+              <View style={styles.editorActions}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Cancel editing"
+                  hitSlop={8}
+                  onPress={cancelEditing}
+                  style={({ pressed: cancelPressed }) => [
+                    styles.editorButton,
+                    cancelPressed && styles.removePressed,
+                  ]}>
+                  <ThemedText type="small" themeColor="textSecondary">
+                    Cancel
+                  </ThemedText>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Save task"
+                  disabled={!canSave}
+                  hitSlop={8}
+                  onPress={saveEditing}
+                  style={({ pressed: savePressed }) => [
+                    styles.editorButton,
+                    savePressed && styles.removePressed,
+                    !canSave && styles.saveDisabled,
+                  ]}>
+                  <ThemedText type="smallBold">Save</ThemedText>
+                </Pressable>
+              </View>
+            </View>
+          ) : (
+            <Animated.View style={[styles.titleContainer, textMotionStyle]}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Edit ${todo.title}`}
+                accessibilityHint="Opens the editor for the title, notes, and due date"
+                onPress={startEditing}
+                style={grabCursor ?? undefined}>
+                <ThemedText
+                  numberOfLines={1}
+                  onLayout={(event: LayoutChangeEvent) => {
+                    setTitleWidth(event.nativeEvent.layout.width);
+                  }}
+                  style={styles.title}
+                  themeColor={todo.completed ? 'textSecondary' : 'text'}>
+                  {todo.title}
+                </ThemedText>
+              </Pressable>
+              {dueLabel && (
+                <ThemedText
+                  type="small"
+                  numberOfLines={1}
+                  style={[styles.dueLabel, { color: overdue ? theme.danger : theme.textSecondary }]}>
+                  {dueLabel}
+                </ThemedText>
+              )}
+              {todo.notes ? (
+                <ThemedText type="small" numberOfLines={2} themeColor="textSecondary" style={styles.notesPreview}>
+                  {todo.notes}
+                </ThemedText>
+              ) : null}
+              {titleWidth > 0 && (
+                <Animated.View
+                  pointerEvents="none"
+                  style={[styles.scribble, { width: scribbleWidth }, scribbleStyle]}>
+                  <Svg width="100%" height="24" viewBox="0 0 340 32" preserveAspectRatio="none">
+                    <AnimatedPath
+                      animatedProps={scribbleProps}
+                      d={SCRIBBLE_PATH}
+                      vectorEffect="non-scaling-stroke"
+                      stroke={theme.text}
+                      strokeWidth={2}
+                      strokeLinecap="round"
+                      strokeMiterlimit={10}
+                      strokeDasharray={SCRIBBLE_LENGTH}
+                      transform="translate(0 7) scale(1 0.58)"
+                      fill="none"
+                    />
+                  </Svg>
+                </Animated.View>
+              )}
+            </Animated.View>
+          )}
+        </View>
 
         <Pressable
           accessibilityRole="button"
@@ -171,12 +333,24 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.14,
     shadowRadius: 12,
   },
+  editingRow: {
+    alignItems: 'flex-start',
+    paddingVertical: Spacing.two,
+  },
   toggleArea: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.three,
     minHeight: 66,
+  },
+  editingToggleArea: {
+    alignItems: 'flex-start',
+    paddingTop: Spacing.two,
+  },
+  checkboxPressable: {
+    minHeight: 44,
+    justifyContent: 'center',
   },
   checkbox: {
     width: 22,
@@ -201,11 +375,59 @@ const styles = StyleSheet.create({
     lineHeight: 24,
     maxWidth: '100%',
   },
+  dueLabel: {
+    marginTop: Spacing.half,
+  },
+  notesPreview: {
+    marginTop: Spacing.half,
+  },
   scribble: {
     position: 'absolute',
     left: -2,
     top: 0,
     height: 24,
+  },
+  editor: {
+    flex: 1,
+    gap: Spacing.two,
+  },
+  titleInput: {
+    fontFamily: Fonts.sansMedium,
+    fontSize: 16,
+    lineHeight: 24,
+    borderBottomWidth: 1,
+    paddingVertical: Spacing.one,
+  },
+  notesInput: {
+    fontFamily: Fonts.sans,
+    fontSize: 14,
+    lineHeight: 20,
+    minHeight: 40,
+    borderBottomWidth: 1,
+    paddingVertical: Spacing.one,
+  },
+  dueInput: {
+    fontFamily: Fonts.sans,
+    fontSize: 14,
+    lineHeight: 20,
+    borderBottomWidth: 1,
+    paddingVertical: Spacing.one,
+  },
+  dueError: {
+    marginTop: -Spacing.one,
+  },
+  editorActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: Spacing.two,
+  },
+  editorButton: {
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: Spacing.two,
+  },
+  saveDisabled: {
+    opacity: 0.4,
   },
   removeButton: {
     minHeight: 44,

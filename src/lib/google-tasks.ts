@@ -27,6 +27,8 @@ type GoogleTask = {
   id?: string;
   title?: string;
   status?: string;
+  notes?: string;
+  due?: string;
   updated?: string;
   deleted?: boolean;
   hidden?: boolean;
@@ -276,10 +278,24 @@ async function deleteGoogleTask(google: GoogleConnection, taskListId: string, ta
 }
 
 function taskPayload(todo: TodoItem) {
-  const payload: { title: string; status: 'completed' | 'needsAction'; completed?: string } = {
+  const payload: {
+    title: string;
+    status: 'completed' | 'needsAction';
+    notes?: string;
+    due?: string;
+    completed?: string;
+  } = {
     title: todo.title,
     status: todo.completed ? 'completed' : 'needsAction',
   };
+
+  if (todo.notes) {
+    payload.notes = todo.notes;
+  }
+
+  if (todo.due) {
+    payload.due = todo.due;
+  }
 
   if (todo.completed) {
     payload.completed = todo.updatedAt;
@@ -290,7 +306,12 @@ function taskPayload(todo: TodoItem) {
 
 function shouldPatchRemoteTask(remote: GoogleTask, todo: TodoItem) {
   const status = todo.completed ? 'completed' : 'needsAction';
-  return remote.title !== todo.title || remote.status !== status;
+  return (
+    remote.title !== todo.title ||
+    remote.status !== status ||
+    (remote.notes ?? undefined) !== todo.notes ||
+    (remote.due ?? undefined) !== todo.due
+  );
 }
 
 function todoFromGoogleTask(task: GoogleTask): TodoItem | null {
@@ -307,6 +328,8 @@ function todoFromGoogleTask(task: GoogleTask): TodoItem | null {
     createdAt: timestamp,
     updatedAt: timestamp,
     googleTaskId: task.id,
+    notes: task.notes,
+    due: task.due,
   };
 }
 

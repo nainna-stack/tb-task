@@ -17,7 +17,7 @@ const today = new Date().toLocaleDateString('en-US', {
 });
 
 export default function TasksScreen() {
-  const { todos, isReady, addTodo, toggleTodo, deleteTodo, reorderTodos } = useTodos();
+  const { todos, isReady, addTodo, toggleTodo, updateTodo, deleteTodo, reorderTodos } = useTodos();
   const insets = useSafeAreaInsets();
   return (
     <>
@@ -78,6 +78,7 @@ export default function TasksScreen() {
                 todos={todos}
                 onToggle={toggleTodo}
                 onDelete={deleteTodo}
+                onUpdate={updateTodo}
                 onReorder={reorderTodos}
               />
             )}
