@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import type { File as ExpoFileSystemFile } from 'expo-file-system';
 
 import { EMPTY_TODO_DATA, type GoogleConnection, type TodoData, type TodoItem } from './todo-types';
 
@@ -28,10 +29,27 @@ import { EMPTY_TODO_DATA, type GoogleConnection, type TodoData, type TodoItem } 
  * and rewrites the file without them. SecureStore wins over the file if
  * both hold a refresh token, so a stale file (e.g. restored from backup)
  * can never clobber a newer, possibly rotated, token.
+ *
+ * Crash safety: native saves write the new content to a temp file and
+ * rename it over the store, so a crash mid-write leaves the previous store
+ * intact instead of torn. Before replacing the store, the last known-good
+ * store is copied to a `.bak` file (web: a `.bak` localStorage key), so a
+ * damaged primary can be recovered on the next load. The backup always
+ * holds the token-free normalized form — never a raw copy — so legacy
+ * tokens can never linger in it, and a primary that no longer parses is
+ * never backed up, so damaged data can never clobber the last good backup.
+ * When both the primary and the backup are damaged, loading throws a
+ * `TodoStoreCorruptError` instead of silently resetting to empty: the
+ * files are left untouched on disk and the app surfaces the error (the
+ * startup effect in `use-todos` reports load failures as a sync error)
+ * instead of wiping the user's tasks and Google connection.
  */
 
 const STORE_FILE = 'tb-todo-store.json';
+const STORE_TMP_FILE = 'tb-todo-store.json.tmp';
+const STORE_BACKUP_FILE = 'tb-todo-store.json.bak';
 const STORE_KEY = 'tb-todo:store:v1';
+const STORE_BACKUP_KEY = 'tb-todo:store:v1.bak';
 
 // Keys may only contain alphanumerics, `.`, `-` and `_`.
 const REFRESH_TOKEN_KEY = 'tb-todo.google.refresh-token';
@@ -157,16 +175,62 @@ function readLegacyTokens(value: unknown): StoredTokens | null {
   return { refreshToken, accessToken };
 }
 
+/**
+ * Thrown when the saved store can no longer be read — damaged JSON or a
+ * top-level value that is not a todo object. Deliberately loud: callers
+ * must surface this (and leave the files untouched) instead of silently
+ * resetting to empty, which would wipe the user's tasks and connection.
+ */
+export class TodoStoreCorruptError extends Error {
+  constructor() {
+    super(
+      'Local tasks could not be read because the saved data is damaged. ' +
+        'Nothing was deleted — the saved file was left untouched.',
+    );
+    this.name = 'TodoStoreCorruptError';
+  }
+}
+
 function parseStoredTodoData(stored: string): { data: StoredTodoData; legacyTokens: StoredTokens | null } {
   let parsed: unknown;
 
   try {
     parsed = JSON.parse(stored);
   } catch {
-    return { data: EMPTY_STORED_TODO_DATA, legacyTokens: null };
+    throw new TodoStoreCorruptError();
+  }
+
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new TodoStoreCorruptError();
   }
 
   return { data: normalizeStoredTodoData(parsed), legacyTokens: readLegacyTokens(parsed) };
+}
+
+/**
+ * Parse the primary store, falling back to the backup from the last good
+ * save when the primary is damaged. Throws `TodoStoreCorruptError` when
+ * the backup is missing or damaged too.
+ */
+async function parseStoredTodoDataWithBackup(
+  primary: string,
+  readBackup: () => Promise<string | null>,
+) {
+  try {
+    return parseStoredTodoData(primary);
+  } catch (error) {
+    if (!(error instanceof TodoStoreCorruptError)) {
+      throw error;
+    }
+
+    const backup = await readBackup();
+
+    if (!backup) {
+      throw error;
+    }
+
+    return parseStoredTodoData(backup);
+  }
 }
 
 /** The Google connection metadata without its tokens — what the JSON store may hold. */
@@ -192,22 +256,73 @@ function getWebStorage() {
   return (globalThis as typeof globalThis & { localStorage?: WebStorage }).localStorage;
 }
 
-async function readNativeStore() {
+async function readNativeFile(name: string) {
   const { File, Paths } = await import('expo-file-system');
-  const store = new File(Paths.document, STORE_FILE);
+  const file = new File(Paths.document, name);
 
-  if (!store.exists) {
+  if (!file.exists) {
     return null;
   }
 
-  return store.text();
+  return file.text();
+}
+
+async function readNativeStore() {
+  return readNativeFile(STORE_FILE);
+}
+
+async function readNativeBackup() {
+  return readNativeFile(STORE_BACKUP_FILE);
+}
+
+/**
+ * Write `content` to `target` atomically: the content goes to a temp file
+ * first and is then renamed over the target (SDK 57 `File.move` with
+ * `overwrite`), so a crash mid-write leaves the previous file intact
+ * instead of torn. On a temp-write failure the temp file is removed and
+ * the target is untouched.
+ */
+async function writeAtomically(target: ExpoFileSystemFile, content: string) {
+  const { File, Paths } = await import('expo-file-system');
+  const temp = new File(Paths.document, STORE_TMP_FILE);
+  temp.create({ intermediates: true, overwrite: true });
+
+  try {
+    temp.write(content);
+  } catch (error) {
+    if (temp.exists) {
+      temp.delete();
+    }
+
+    throw error;
+  }
+
+  await temp.move(target, { overwrite: true });
 }
 
 async function writeNativeStore(content: string) {
   const { File, Paths } = await import('expo-file-system');
   const store = new File(Paths.document, STORE_FILE);
-  store.create({ intermediates: true, overwrite: true });
-  store.write(content);
+  const backup = new File(Paths.document, STORE_BACKUP_FILE);
+
+  // Back up the last known-good store before replacing it. The backup holds
+  // the token-free normalized form, never a raw copy, so legacy tokens left
+  // by an older version can never linger in the backup file — and a primary
+  // that no longer parses is not backed up, so damaged data can never
+  // clobber the last good backup.
+  if (store.exists) {
+    try {
+      const current = await store.text();
+      const { data: currentData } = parseStoredTodoData(current);
+      await writeAtomically(backup, JSON.stringify(currentData));
+    } catch {
+      // Best-effort: a missing/unreadable/damaged primary, or a failed
+      // backup write, must not block the save — the atomic rename below is
+      // what protects against torn writes.
+    }
+  }
+
+  await writeAtomically(store, content);
 }
 
 async function getSecureStore() {
@@ -288,7 +403,10 @@ async function loadNativeTodoData(): Promise<TodoData> {
     return EMPTY_TODO_DATA;
   }
 
-  const { data, legacyTokens } = parseStoredTodoData(stored);
+  // A damaged primary falls back to the backup from the last good save;
+  // when both are damaged this throws TodoStoreCorruptError instead of
+  // silently resetting to empty.
+  const { data, legacyTokens } = await parseStoredTodoDataWithBackup(stored, readNativeBackup);
 
   if (legacyTokens) {
     // One-time migration: move tokens out of the plaintext JSON file into
@@ -338,7 +456,13 @@ async function loadWebTodoData(): Promise<TodoData> {
     return EMPTY_TODO_DATA;
   }
 
-  const { data, legacyTokens } = parseStoredTodoData(stored);
+  // A damaged primary falls back to the backup from the last good save;
+  // when both are damaged this throws TodoStoreCorruptError instead of
+  // silently resetting to empty.
+  const { data, legacyTokens } = await parseStoredTodoDataWithBackup(
+    stored,
+    async () => getWebStorage()?.getItem(STORE_BACKUP_KEY) ?? null,
+  );
 
   if (legacyTokens) {
     // Drop tokens left in localStorage by older versions; they cannot be
@@ -352,8 +476,30 @@ async function loadWebTodoData(): Promise<TodoData> {
 }
 
 function saveWebTodoData(data: TodoData) {
+  const storage = getWebStorage();
+
+  // Keep a backup of the last good save so a damaged primary can be
+  // recovered. The backup is stored token-free, like the primary, and a
+  // previous value that no longer parses is never backed up, so damaged
+  // data can never clobber the last good backup. (localStorage writes are
+  // already single synchronous calls, so torn writes are not the concern
+  // here — the backup guards against a damaged primary instead.)
+  const previous = storage?.getItem(STORE_KEY) ?? null;
+
+  if (previous) {
+    try {
+      const { data: previousData } = parseStoredTodoData(previous);
+      storage?.setItem(
+        STORE_BACKUP_KEY,
+        JSON.stringify({ todos: previousData.todos, google: null }),
+      );
+    } catch {
+      // Best-effort backup: a damaged previous value must not block the save.
+    }
+  }
+
   // Tokens are never written to localStorage on web.
-  getWebStorage()?.setItem(STORE_KEY, JSON.stringify({ todos: data.todos, google: null }));
+  storage?.setItem(STORE_KEY, JSON.stringify({ todos: data.todos, google: null }));
 }
 
 export async function loadTodoData(): Promise<TodoData> {

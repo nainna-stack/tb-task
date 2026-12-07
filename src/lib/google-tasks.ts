@@ -12,6 +12,15 @@ const TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
 const TASKS_ENDPOINT = 'https://tasks.googleapis.com/tasks/v1';
 const TOKEN_EXPIRY_BUFFER_MS = 60_000;
 const GOOGLE_FETCH_TIMEOUT_MS = 15_000;
+// Google Tasks caps `maxResults` at 100 per page, so listing must follow
+// `nextPageToken` to see everything. The page cap is a safety valve against
+// a runaway loop, not a data limit: at 100 tasks per page it allows 10,000
+// tasks, and hitting it fails loudly instead of silently dropping tasks.
+const GOOGLE_LIST_PAGE_SIZE = 100;
+const MAX_TASK_LIST_PAGES = 100;
+// The documented alias for the authenticated user's default task list
+// ("My Tasks"). See https://developers.google.com/tasks/reference/rest/v1/tasklists/get
+const DEFAULT_TASK_LIST_ID = '@default';
 const RANDOM_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~';
 
 type TokenResponseBody = {
@@ -41,6 +50,7 @@ type GoogleTaskList = {
 
 type GoogleListResponse<T> = {
   items?: T[];
+  nextPageToken?: string;
 };
 
 class GoogleApiError extends Error {
@@ -174,7 +184,22 @@ async function googleFetch<T>(google: GoogleConnection, path: string, init: Requ
   }
 
   const text = await response.text();
-  const body = text ? JSON.parse(text) : null;
+  let body: { error?: { message?: string } } | null = null;
+
+  if (text) {
+    try {
+      body = JSON.parse(text) as { error?: { message?: string } };
+    } catch {
+      // A non-JSON error body (e.g. an HTML 500 page) used to throw a raw
+      // SyntaxError here. Report the HTTP status instead so sync shows a
+      // readable error and the caller can tell the request apart from a
+      // local failure.
+      throw new GoogleApiError(
+        `Google Tasks returned an unreadable response (HTTP ${response.status}).`,
+        response.status,
+      );
+    }
+  }
 
   if (!response.ok) {
     const message =
@@ -192,36 +217,73 @@ async function resolveTaskList(google: GoogleConnection) {
     return { google, taskListId: google.taskListId };
   }
 
-  const result = await googleFetch<GoogleListResponse<GoogleTaskList>>(
-    google,
-    '/users/@me/lists?maxResults=100',
-  );
-  const taskList = result.body.items?.find((item) => item.id);
+  // Sync to the default list ("My Tasks") explicitly: resolve its real id
+  // with the documented "@default" alias instead of picking the first list
+  // from a single page of tasklists.list, which silently ignored every list
+  // past the first 100 and synced to whichever list happened to come first.
+  const result = await googleFetch<GoogleTaskList>(google, `/users/@me/lists/${DEFAULT_TASK_LIST_ID}`);
 
-  if (!taskList?.id) {
+  if (!result.body.id) {
     throw new Error('No Google Tasks list was found for this account.');
   }
 
   return {
-    google: { ...result.google, taskListId: taskList.id },
-    taskListId: taskList.id,
+    google: { ...result.google, taskListId: result.body.id },
+    taskListId: result.body.id,
   };
 }
 
+// Fetch every page of a Google Tasks list endpoint. Stops on a repeated page
+// token (a stuck cursor would otherwise loop forever) and fails loudly if
+// the page cap is hit, instead of silently dropping the remaining items.
+async function listAllPages<T>(
+  google: GoogleConnection,
+  path: string,
+  params: Record<string, string>,
+) {
+  const items: T[] = [];
+  let activeGoogle = google;
+  let pageToken: string | undefined;
+
+  for (let page = 0; page < MAX_TASK_LIST_PAGES; page += 1) {
+    const query = new URLSearchParams({
+      ...params,
+      maxResults: String(GOOGLE_LIST_PAGE_SIZE),
+    });
+
+    if (pageToken) {
+      query.set('pageToken', pageToken);
+    }
+
+    const result = await googleFetch<GoogleListResponse<T>>(activeGoogle, `${path}?${query}`);
+    activeGoogle = result.google;
+    items.push(...(result.body.items ?? []));
+
+    const nextPageToken = result.body.nextPageToken;
+
+    if (!nextPageToken || nextPageToken === pageToken) {
+      return { google: activeGoogle, items };
+    }
+
+    pageToken = nextPageToken;
+  }
+
+  throw new Error(
+    `Google Tasks returned more than ${MAX_TASK_LIST_PAGES * GOOGLE_LIST_PAGE_SIZE} items; ` +
+      'sync stopped instead of silently dropping the rest.',
+  );
+}
+
 async function listGoogleTasks(google: GoogleConnection, taskListId: string) {
-  const params = new URLSearchParams({
-    maxResults: '100',
-    showCompleted: 'true',
-    showHidden: 'true',
-  });
-  const result = await googleFetch<GoogleListResponse<GoogleTask>>(
+  const listed = await listAllPages<GoogleTask>(
     google,
-    `/lists/${encodeURIComponent(taskListId)}/tasks?${params}`,
+    `/lists/${encodeURIComponent(taskListId)}/tasks`,
+    { showCompleted: 'true', showHidden: 'true' },
   );
 
   return {
-    google: result.google,
-    tasks: result.body.items?.filter((task) => task.id && !task.deleted) ?? [],
+    google: listed.google,
+    tasks: listed.items.filter((task) => task.id && !task.deleted),
   };
 }
 
