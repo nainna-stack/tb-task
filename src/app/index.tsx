@@ -26,8 +26,18 @@ const EMPTY_FILTER_MESSAGES: Record<TodoFilter, { title: string; text: string }>
 };
 
 export default function TasksScreen() {
-  const { todos, activeCount, completedCount, isReady, addTodo, toggleTodo, deleteTodo, clearCompleted, reorderTodos } =
-    useTodos();
+  const {
+    todos,
+    activeCount,
+    completedCount,
+    isReady,
+    addTodo,
+    toggleTodo,
+    updateTodo,
+    deleteTodo,
+    clearCompleted,
+    reorderTodos,
+  } = useTodos();
   const [filter, setFilter] = useState<TodoFilter>('all');
   const insets = useSafeAreaInsets();
 
@@ -126,6 +136,7 @@ export default function TasksScreen() {
                 todos={filteredTodos}
                 onToggle={toggleTodo}
                 onDelete={deleteTodo}
+                onUpdate={updateTodo}
                 onReorder={handleReorder}
               />
             )}

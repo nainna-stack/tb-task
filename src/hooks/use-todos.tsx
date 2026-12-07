@@ -3,7 +3,7 @@ import * as Crypto from 'expo-crypto';
 
 import { connectGoogleTasks, syncTodosWithGoogle } from '@/lib/google-tasks';
 import { loadTodoData, saveTodoData } from '@/lib/todo-storage';
-import { EMPTY_TODO_DATA, getVisibleTodos, sortTodos, type TodoData, type TodoItem } from '@/lib/todo-types';
+import { EMPTY_TODO_DATA, getVisibleTodos, sortTodos, type TodoData, type TodoItem, type TodoUpdate } from '@/lib/todo-types';
 
 type SyncStatus = {
   kind: 'idle' | 'loading' | 'syncing' | 'success' | 'error';
@@ -19,6 +19,7 @@ type TodoContextValue = {
   syncStatus: SyncStatus;
   addTodo(title: string): Promise<void>;
   toggleTodo(id: string): Promise<void>;
+  updateTodo(id: string, patch: TodoUpdate): Promise<void>;
   deleteTodo(id: string): Promise<void>;
   clearCompleted(): Promise<void>;
   reorderTodos(orderedIds: string[]): Promise<void>;
@@ -242,6 +243,36 @@ export function TodoProvider({ children }: PropsWithChildren) {
     void runGoogleSync();
   }, [commit, runGoogleSync]);
 
+  const updateTodo = useCallback(
+    async (id: string, patch: TodoUpdate) => {
+      const cleanTitle = patch.title?.trim();
+      const cleanNotes = patch.notes?.trim();
+      const now = new Date().toISOString();
+      const current = dataRef.current;
+
+      await commit({
+        ...current,
+        todos: current.todos.map((todo) => {
+          if (todo.id !== id) {
+            return todo;
+          }
+
+          return {
+            ...todo,
+            // Only fields present in the patch change; an empty title is ignored,
+            // while empty notes/due clear the stored value.
+            ...('title' in patch && cleanTitle ? { title: cleanTitle } : {}),
+            ...('notes' in patch ? { notes: cleanNotes ? cleanNotes : undefined } : {}),
+            ...('due' in patch ? { due: patch.due ? patch.due : undefined } : {}),
+            updatedAt: now,
+          };
+        }),
+      });
+      void runGoogleSync();
+    },
+    [commit, runGoogleSync],
+  );
+
   const reorderTodos = useCallback(
     async (orderedIds: string[]) => {
       const now = new Date().toISOString();
@@ -303,6 +334,7 @@ export function TodoProvider({ children }: PropsWithChildren) {
       syncStatus,
       addTodo,
       toggleTodo,
+      updateTodo,
       deleteTodo,
       clearCompleted,
       reorderTodos,
@@ -323,6 +355,7 @@ export function TodoProvider({ children }: PropsWithChildren) {
       syncGoogle,
       syncStatus,
       toggleTodo,
+      updateTodo,
       visibleTodos,
     ],
   );

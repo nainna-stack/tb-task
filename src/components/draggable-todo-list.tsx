@@ -18,7 +18,7 @@ import Animated, {
 import { TodoRow } from "@/components/todo-row";
 import { Spacing } from "@/constants/theme";
 import { useReducedMotion } from "@/hooks/use-reduced-motion";
-import type { TodoItem } from "@/lib/todo-types";
+import type { TodoItem, TodoUpdate } from "@/lib/todo-types";
 
 const GAP = Spacing.two;
 const FALLBACK_ITEM_HEIGHT = 68;
@@ -32,6 +32,7 @@ type DraggableTodoListProps = {
   todos: TodoItem[];
   onToggle(id: string): Promise<void>;
   onDelete(id: string): Promise<void>;
+  onUpdate(id: string, patch: TodoUpdate): Promise<void>;
   onReorder(orderedIds: string[]): Promise<void>;
 };
 
@@ -44,6 +45,7 @@ type ItemProps = {
   onMeasure(id: string, height: number): void;
   onToggle(id: string): Promise<void>;
   onDelete(id: string): Promise<void>;
+  onUpdate(id: string, patch: TodoUpdate): Promise<void>;
   onMove(id: string, toIndex: number): void;
   onDragEnd(): void;
 };
@@ -66,6 +68,7 @@ function DraggableTodoItemBase({
   onMeasure,
   onToggle,
   onDelete,
+  onUpdate,
   onMove,
   onDragEnd,
 }: ItemProps) {
@@ -157,6 +160,7 @@ function DraggableTodoItemBase({
           todo={todo}
           onToggle={onToggle}
           onDelete={onDelete}
+          onUpdate={onUpdate}
         />
       </Animated.View>
     </GestureDetector>
@@ -169,6 +173,7 @@ export function DraggableTodoList({
   todos,
   onToggle,
   onDelete,
+  onUpdate,
   onReorder,
 }: DraggableTodoListProps) {
   const reduceMotion = useReducedMotion();
@@ -254,6 +259,7 @@ export function DraggableTodoList({
             onMeasure={handleMeasure}
             onToggle={onToggle}
             onDelete={onDelete}
+            onUpdate={onUpdate}
             onMove={handleMove}
             onDragEnd={handleDragEnd}
           />
