@@ -39,14 +39,18 @@
             "./assets/fonts/Ubuntu-Bold.ttf"
           ]
         }
-      ]
+      ],
+      "expo-secure-store"
     ],
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
     },
     "ios": {
-      "bundleIdentifier": "com.thekami.tbtodo"
+      "bundleIdentifier": "com.thekami.tbtodo",
+      "config": {
+        "usesNonExemptEncryption": false
+      }
     },
     "backgroundColor": "#FAFAFA"
   }
