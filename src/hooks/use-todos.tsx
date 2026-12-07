@@ -94,41 +94,6 @@ export function TodoProvider({ children }: PropsWithChildren) {
   const saveChain = useRef<Promise<unknown>>(Promise.resolve());
   const syncInFlight = useRef(false);
 
-  useEffect(() => {
-    let isMounted = true;
-
-    loadTodoData()
-      .then((storedData) => {
-        if (!isMounted) {
-          return;
-        }
-
-        const loaded = { ...storedData, todos: sortTodos(storedData.todos) };
-        dataRef.current = loaded;
-        setData(loaded);
-        setSyncStatus({ kind: 'idle' });
-      })
-      .catch((error) => {
-        if (!isMounted) {
-          return;
-        }
-
-        setSyncStatus({
-          kind: 'error',
-          message: error instanceof Error ? error.message : 'Could not load local tasks.',
-        });
-      })
-      .finally(() => {
-        if (isMounted) {
-          setReady(true);
-        }
-      });
-
-    return () => {
-      isMounted = false;
-    };
-  }, []);
-
   const commit = useCallback((nextData: TodoData) => {
     const normalized = { ...nextData, todos: sortTodos(nextData.todos) };
     dataRef.current = normalized;
@@ -175,6 +140,47 @@ export function TodoProvider({ children }: PropsWithChildren) {
       syncInFlight.current = false;
     }
   }, [commit]);
+
+  useEffect(() => {
+    let isMounted = true;
+
+    loadTodoData()
+      .then((storedData) => {
+        if (!isMounted) {
+          return;
+        }
+
+        const loaded = { ...storedData, todos: sortTodos(storedData.todos) };
+        dataRef.current = loaded;
+        setData(loaded);
+        setSyncStatus({ kind: 'idle' });
+
+        // Sync on launch so edits made on the web or another device are
+        // picked up without waiting for a local change or a manual sync.
+        if (loaded.google) {
+          void runGoogleSync();
+        }
+      })
+      .catch((error) => {
+        if (!isMounted) {
+          return;
+        }
+
+        setSyncStatus({
+          kind: 'error',
+          message: error instanceof Error ? error.message : 'Could not load local tasks.',
+        });
+      })
+      .finally(() => {
+        if (isMounted) {
+          setReady(true);
+        }
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, [runGoogleSync]);
 
   const addTodo = useCallback(
     async (title: string) => {

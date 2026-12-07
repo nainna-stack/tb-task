@@ -293,6 +293,40 @@ function shouldPatchRemoteTask(remote: GoogleTask, todo: TodoItem) {
   return remote.title !== todo.title || remote.status !== status;
 }
 
+// Last-writer-wins: the remote `updated` timestamp decides which side is
+// newer. A missing/unparseable remote timestamp never wins, so a local edit
+// is not clobbered by a remote task with no usable timestamp. Ties go to
+// local (PATCH only when content actually differs).
+function isRemoteNewer(remote: GoogleTask, todo: TodoItem) {
+  if (!remote.updated) {
+    return false;
+  }
+
+  const remoteMs = Date.parse(remote.updated);
+  const localMs = Date.parse(todo.updatedAt);
+
+  if (Number.isNaN(remoteMs)) {
+    return false;
+  }
+
+  if (Number.isNaN(localMs)) {
+    return true;
+  }
+
+  return remoteMs > localMs;
+}
+
+// Apply a newer remote task onto the local todo, keeping the local id and
+// order so existing references stay stable.
+function applyRemoteToTodo(remote: GoogleTask, todo: TodoItem): TodoItem {
+  return {
+    ...todo,
+    title: remote.title ?? todo.title,
+    completed: remote.status === 'completed',
+    updatedAt: remote.updated ?? todo.updatedAt,
+  };
+}
+
 function todoFromGoogleTask(task: GoogleTask): TodoItem | null {
   if (!task.id || !task.title) {
     return null;
@@ -427,15 +461,23 @@ export async function syncTodosWithGoogle(data: TodoData) {
     let nextTodo = todo;
     const remote = todo.googleTaskId ? remoteById.get(todo.googleTaskId) : undefined;
 
-    if (!todo.googleTaskId || !remote) {
+    if (!todo.googleTaskId) {
+      // Never synced before: create it in Google.
       const inserted = await insertGoogleTask(activeGoogle, taskListId, todo);
       activeGoogle = inserted.google;
       nextTodo = { ...todo, googleTaskId: inserted.task.id, updatedAt: new Date().toISOString() };
       mappedGoogleIds.add(inserted.task.id!);
+    } else if (!remote) {
+      // Previously synced, but Google no longer has it: it was deleted on
+      // the web or another device. Drop the local copy instead of
+      // re-inserting it and resurrecting the deleted task.
+      continue;
     } else {
       mappedGoogleIds.add(todo.googleTaskId);
 
-      if (shouldPatchRemoteTask(remote, todo)) {
+      if (isRemoteNewer(remote, todo)) {
+        nextTodo = applyRemoteToTodo(remote, todo);
+      } else if (shouldPatchRemoteTask(remote, todo)) {
         const patched = await patchGoogleTask(activeGoogle, taskListId, todo);
         activeGoogle = patched.google;
       }
