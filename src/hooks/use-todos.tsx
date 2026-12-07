@@ -225,7 +225,11 @@ export function TodoProvider({ children }: PropsWithChildren) {
         todos: current.todos.map((todo) => {
           const order = orderById.get(todo.id);
 
-          return order === undefined ? todo : { ...todo, order, updatedAt: now };
+          // Only stamp todos whose position actually changed; untouched
+          // todos keep their previous updatedAt.
+          return order === undefined || order === todo.order
+            ? todo
+            : { ...todo, order, updatedAt: now };
         }),
       });
       void runGoogleSync();
