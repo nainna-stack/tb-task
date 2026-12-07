@@ -20,6 +20,7 @@ type TodoContextValue = {
   addTodo(title: string): Promise<void>;
   toggleTodo(id: string): Promise<void>;
   deleteTodo(id: string): Promise<void>;
+  clearCompleted(): Promise<void>;
   reorderTodos(orderedIds: string[]): Promise<void>;
   connectGoogle(): Promise<void>;
   disconnectGoogle(): Promise<void>;
@@ -44,6 +45,17 @@ function createTodo(title: string, order: number): TodoItem {
 
 function stripGoogleIds(todos: TodoItem[]) {
   return todos.map(({ googleTaskId, deletedAt, ...todo }) => todo);
+}
+
+// Shared by deleteTodo and clearCompleted so both remove tasks the same way:
+// with Google connected the task is tombstoned (deletedAt) so the next sync
+// removes it from Google Tasks too; without Google it is dropped outright.
+function removeTodos(todos: TodoItem[], ids: Set<string>, now: string, hasGoogle: boolean) {
+  return hasGoogle
+    ? todos
+        .map((todo) => (ids.has(todo.id) ? { ...todo, deletedAt: now, updatedAt: now } : todo))
+        .filter((todo) => !ids.has(todo.id) || todo.googleTaskId)
+    : todos.filter((todo) => !ids.has(todo.id));
 }
 
 function getInitialOrder(todos: TodoItem[]) {
@@ -202,17 +214,27 @@ export function TodoProvider({ children }: PropsWithChildren) {
     async (id: string) => {
       const now = new Date().toISOString();
       const current = dataRef.current;
-      const nextTodos = current.google
-        ? current.todos
-            .map((todo) => (todo.id === id ? { ...todo, deletedAt: now, updatedAt: now } : todo))
-            .filter((todo) => todo.id !== id || todo.googleTaskId)
-        : current.todos.filter((todo) => todo.id !== id);
 
-      await commit({ ...current, todos: nextTodos });
+      await commit({ ...current, todos: removeTodos(current.todos, new Set([id]), now, Boolean(current.google)) });
       void runGoogleSync();
     },
     [commit, runGoogleSync],
   );
+
+  const clearCompleted = useCallback(async () => {
+    const now = new Date().toISOString();
+    const current = dataRef.current;
+    const completedIds = new Set(
+      current.todos.filter((todo) => todo.completed && !todo.deletedAt).map((todo) => todo.id),
+    );
+
+    if (completedIds.size === 0) {
+      return;
+    }
+
+    await commit({ ...current, todos: removeTodos(current.todos, completedIds, now, Boolean(current.google)) });
+    void runGoogleSync();
+  }, [commit, runGoogleSync]);
 
   const reorderTodos = useCallback(
     async (orderedIds: string[]) => {
@@ -276,6 +298,7 @@ export function TodoProvider({ children }: PropsWithChildren) {
       addTodo,
       toggleTodo,
       deleteTodo,
+      clearCompleted,
       reorderTodos,
       connectGoogle,
       disconnectGoogle,
@@ -283,6 +306,7 @@ export function TodoProvider({ children }: PropsWithChildren) {
     }),
     [
       addTodo,
+      clearCompleted,
       completedCount,
       connectGoogle,
       data.google,

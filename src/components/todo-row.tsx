@@ -1,5 +1,5 @@
 import { memo, useEffect, useState } from 'react';
-import { Platform, Pressable, StyleSheet, type LayoutChangeEvent, type ViewStyle } from 'react-native';
+import { Alert, Platform, Pressable, StyleSheet, type LayoutChangeEvent, type ViewStyle } from 'react-native';
 import Animated, {
   FadeIn,
   FadeOut,
@@ -62,6 +62,23 @@ function TodoRowBase({ todo, isDragging = false, onToggle, onDelete }: TodoRowPr
     strokeDashoffset: SCRIBBLE_LENGTH * (1 - checked.value),
   }));
   const scribbleWidth = Math.min(Math.max(titleWidth + 8, 40), 260);
+
+  // One tap used to delete immediately with no way back (permanent when
+  // Google Tasks is not connected). Ask first with the native dialog:
+  // no new dependency, and it looks right on iOS and Android. On web
+  // react-native-web maps this to the browser's confirm dialog.
+  const confirmDelete = () => {
+    Alert.alert(`Delete "${todo.title}"?`, 'This task will be deleted.', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: () => {
+          void onDelete(todo.id);
+        },
+      },
+    ]);
+  };
 
   return (
     <Animated.View
@@ -139,7 +156,7 @@ function TodoRowBase({ todo, isDragging = false, onToggle, onDelete }: TodoRowPr
           accessibilityRole="button"
           accessibilityLabel={`Remove ${todo.title}`}
           hitSlop={12}
-          onPress={() => onDelete(todo.id)}
+          onPress={confirmDelete}
           style={({ pressed: removePressed }) => [
             styles.removeButton,
             removePressed && styles.removePressed,

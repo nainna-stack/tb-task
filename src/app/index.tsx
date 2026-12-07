@@ -1,3 +1,4 @@
+import { useCallback, useMemo, useState } from 'react';
 import { Link } from 'expo-router';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -6,9 +7,11 @@ import { DraggableTodoList } from '@/components/draggable-todo-list';
 import { SymbolIcon } from '@/components/symbol-icon';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
+import { TodoFilterBar } from '@/components/todo-filter-bar';
 import { TodoInput } from '@/components/todo-input';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useTodos } from '@/hooks/use-todos';
+import { filterTodos, type TodoFilter } from '@/lib/todo-types';
 
 const today = new Date().toLocaleDateString('en-US', {
   weekday: 'long',
@@ -16,9 +19,38 @@ const today = new Date().toLocaleDateString('en-US', {
   day: 'numeric',
 });
 
+const EMPTY_FILTER_MESSAGES: Record<TodoFilter, { title: string; text: string }> = {
+  all: { title: 'All clear', text: 'Nothing to do. Add a task above to get started.' },
+  active: { title: 'No active tasks', text: 'Everything is done. Add a task above to get started.' },
+  completed: { title: 'Nothing completed yet', text: 'Finished tasks will show up here.' },
+};
+
 export default function TasksScreen() {
-  const { todos, isReady, addTodo, toggleTodo, deleteTodo, reorderTodos } = useTodos();
+  const { todos, activeCount, completedCount, isReady, addTodo, toggleTodo, deleteTodo, clearCompleted, reorderTodos } =
+    useTodos();
+  const [filter, setFilter] = useState<TodoFilter>('all');
   const insets = useSafeAreaInsets();
+
+  const filteredTodos = useMemo(() => filterTodos(todos, filter), [todos, filter]);
+  const emptyMessage = EMPTY_FILTER_MESSAGES[filter];
+
+  // Reordering a filtered list only reorders the visible tasks: hidden
+  // tasks keep their slots in the full list, so switching back to All
+  // does not scramble the order.
+  const handleReorder = useCallback(
+    (orderedIds: string[]) => {
+      if (filter === 'all') {
+        return reorderTodos(orderedIds);
+      }
+
+      const visibleIds = new Set(orderedIds);
+      let nextVisible = 0;
+      const merged = todos.map((todo) => (visibleIds.has(todo.id) ? orderedIds[nextVisible++] : todo.id));
+      return reorderTodos(merged);
+    },
+    [filter, todos, reorderTodos],
+  );
+
   return (
     <>
         <ThemedView style={styles.screen}>
@@ -43,6 +75,11 @@ export default function TasksScreen() {
                   <ThemedText type="title" style={styles.title}>
                     Tasks
                   </ThemedText>
+                  {todos.length > 0 && (
+                    <ThemedText type="small" themeColor="textSecondary" style={styles.counts}>
+                      {activeCount} active · {completedCount} completed
+                    </ThemedText>
+                  )}
                 </View>
                 <Link href="/settings" asChild>
                   <Pressable
@@ -58,9 +95,20 @@ export default function TasksScreen() {
               </View>
 
               <TodoInput onAdd={addTodo} disabled={!isReady} />
+
+              {todos.length > 0 && (
+                <TodoFilterBar
+                  filter={filter}
+                  totalCount={todos.length}
+                  activeCount={activeCount}
+                  completedCount={completedCount}
+                  onFilterChange={setFilter}
+                  onClearCompleted={clearCompleted}
+                />
+              )}
             </View>
 
-            {todos.length === 0 ? (
+            {filteredTodos.length === 0 ? (
               <View style={styles.emptyState}>
                 <View style={styles.emptyIcon}>
                   <SymbolIcon
@@ -68,17 +116,17 @@ export default function TasksScreen() {
                     size={32}
                   />
                 </View>
-                <ThemedText type="smallBold">All clear</ThemedText>
+                <ThemedText type="smallBold">{emptyMessage.title}</ThemedText>
                 <ThemedText type="small" themeColor="textSecondary" style={styles.emptyText}>
-                  Nothing to do. Add a task above to get started.
+                  {emptyMessage.text}
                 </ThemedText>
               </View>
             ) : (
               <DraggableTodoList
-                todos={todos}
+                todos={filteredTodos}
                 onToggle={toggleTodo}
                 onDelete={deleteTodo}
-                onReorder={reorderTodos}
+                onReorder={handleReorder}
               />
             )}
           </ScrollView>
@@ -116,6 +164,9 @@ const styles = StyleSheet.create({
     fontSize: 40,
     lineHeight: 44,
     fontFamily: 'Ubuntu-Bold',
+  },
+  counts: {
+    marginTop: Spacing.one,
   },
   iconButton: {
     width: 44,
