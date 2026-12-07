@@ -21,6 +21,7 @@ type TodoContextValue = {
   toggleTodo(id: string): Promise<void>;
   deleteTodo(id: string): Promise<void>;
   reorderTodos(orderedIds: string[]): Promise<void>;
+  reloadTodos(): Promise<void>;
   connectGoogle(): Promise<void>;
   disconnectGoogle(): Promise<void>;
   syncGoogle(): Promise<void>;
@@ -82,29 +83,43 @@ export function TodoProvider({ children }: PropsWithChildren) {
   const saveChain = useRef<Promise<unknown>>(Promise.resolve());
   const syncInFlight = useRef(false);
 
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const applyLoadedData = useCallback((storedData: TodoData) => {
+    const loaded = { ...storedData, todos: sortTodos(storedData.todos) };
+    dataRef.current = loaded;
+    setData(loaded);
+    setSyncStatus({ kind: 'idle' });
+  }, []);
+
+  const applyLoadError = useCallback((error: unknown) => {
+    setSyncStatus({
+      kind: 'error',
+      message: error instanceof Error ? error.message : 'Could not load local tasks.',
+    });
+  }, []);
+
   useEffect(() => {
     let isMounted = true;
 
     loadTodoData()
       .then((storedData) => {
-        if (!isMounted) {
-          return;
+        if (isMounted) {
+          applyLoadedData(storedData);
         }
-
-        const loaded = { ...storedData, todos: sortTodos(storedData.todos) };
-        dataRef.current = loaded;
-        setData(loaded);
-        setSyncStatus({ kind: 'idle' });
       })
       .catch((error) => {
-        if (!isMounted) {
-          return;
+        if (isMounted) {
+          applyLoadError(error);
         }
-
-        setSyncStatus({
-          kind: 'error',
-          message: error instanceof Error ? error.message : 'Could not load local tasks.',
-        });
       })
       .finally(() => {
         if (isMounted) {
@@ -115,7 +130,33 @@ export function TodoProvider({ children }: PropsWithChildren) {
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [applyLoadedData, applyLoadError]);
+
+  // Re-loads local tasks from storage. Retry / pull-to-refresh path when
+  // Google Tasks is not connected (there is no remote to sync with then).
+  const reloadTodos = useCallback(async () => {
+    setSyncStatus({ kind: 'loading', message: 'Loading tasks' });
+
+    try {
+      const storedData = await loadTodoData();
+
+      if (!mountedRef.current) {
+        return;
+      }
+
+      applyLoadedData(storedData);
+    } catch (error) {
+      if (!mountedRef.current) {
+        return;
+      }
+
+      applyLoadError(error);
+    } finally {
+      if (mountedRef.current) {
+        setReady(true);
+      }
+    }
+  }, [applyLoadedData, applyLoadError]);
 
   const commit = useCallback((nextData: TodoData) => {
     const normalized = { ...nextData, todos: sortTodos(nextData.todos) };
@@ -137,6 +178,7 @@ export function TodoProvider({ children }: PropsWithChildren) {
 
     try {
       let again = true;
+      let didSync = false;
 
       while (again) {
         const source = dataRef.current;
@@ -145,6 +187,7 @@ export function TodoProvider({ children }: PropsWithChildren) {
           break;
         }
 
+        didSync = true;
         setSyncStatus({ kind: 'syncing', message: 'Syncing Google Tasks' });
         const synced = await syncTodosWithGoogle(source);
         const latest = dataRef.current;
@@ -153,7 +196,11 @@ export function TodoProvider({ children }: PropsWithChildren) {
         await commit(mergeSynced(latest, source, synced));
       }
 
-      setSyncStatus({ kind: 'success', message: 'Synced with Google Tasks' });
+      // Only claim success when a sync actually ran; with no Google account
+      // connected there is nothing to sync, so leave the status untouched.
+      if (didSync) {
+        setSyncStatus({ kind: 'success', message: 'Synced with Google Tasks' });
+      }
     } catch (error) {
       setSyncStatus({
         kind: 'error',
@@ -277,6 +324,7 @@ export function TodoProvider({ children }: PropsWithChildren) {
       toggleTodo,
       deleteTodo,
       reorderTodos,
+      reloadTodos,
       connectGoogle,
       disconnectGoogle,
       syncGoogle,
@@ -289,6 +337,7 @@ export function TodoProvider({ children }: PropsWithChildren) {
       deleteTodo,
       disconnectGoogle,
       isReady,
+      reloadTodos,
       reorderTodos,
       syncGoogle,
       syncStatus,
