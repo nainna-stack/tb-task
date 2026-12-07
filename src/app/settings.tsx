@@ -1,6 +1,6 @@
 import { useRouter } from 'expo-router';
 import { useCallback, useMemo } from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -19,6 +19,10 @@ export default function SettingsScreen() {
   const { google, syncStatus, connectGoogle, disconnectGoogle, syncGoogle } = useTodos();
   const isBusy = syncStatus.kind === 'syncing';
   const isConnected = Boolean(google);
+  // Google sign-in uses the native OAuth redirect scheme (com.tb.todo:/oauth2redirect),
+  // so it can only run on iOS/Android — connectGoogleTasks throws on web. Don't offer
+  // a button that is guaranteed to fail; explain instead. Tasks still save locally.
+  const isWeb = Platform.OS === 'web';
 
   const goBack = useCallback(() => {
     if (router.canGoBack()) {
@@ -101,6 +105,12 @@ export default function SettingsScreen() {
                       : 'Not synced yet'}
                   </ThemedText>
                 </>
+              ) : isWeb ? (
+                <ThemedText type="small" themeColor="textSecondary">
+                  Google Tasks sync is not available on the web yet — it needs the iOS or
+                  Android app, where sign-in opens in the system browser. Your tasks are
+                  still saved locally on this device.
+                </ThemedText>
               ) : (
                 <GoogleSignInButton disabled={isBusy} onPress={connectGoogle} />
               )}
