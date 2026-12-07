@@ -14,7 +14,7 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.thekami.tbtodo"
+      "package": "com.tb.todo"
     },
     "web": {
       "output": "static",
@@ -46,7 +46,7 @@
       "reactCompiler": true
     },
     "ios": {
-      "bundleIdentifier": "com.thekami.tbtodo"
+      "bundleIdentifier": "com.tb.todo"
     },
     "backgroundColor": "#FAFAFA"
   }
